@@ -20,6 +20,14 @@ app = FastAPI(title="Mnemonic")
 chroma = chromadb.PersistentClient(path=DATA_DIR)
 conversations = chroma.get_or_create_collection("conversations")
 user_facts = chroma.get_or_create_collection("user_facts")
+# user_facts/conversations n'ont pas de embedding_function explicite : elles héritent du
+# modèle par défaut de chromadb (all-MiniLM-L6-v2, anglais). Non touché ici — changer
+# l'embedding d'une collection existante nécessiterait de tout ré-embedder. tool_routing_examples
+# est neuve : on la crée directement avec le modèle multilingue déjà utilisé ailleurs dans
+# l'infra (contes-agent, agent-news) pour un matching correct sur du texte français.
+from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+_multilingual_ef = SentenceTransformerEmbeddingFunction(model_name="paraphrase-multilingual-MiniLM-L12-v2")
+tool_routing_examples = chroma.get_or_create_collection("tool_routing_examples", embedding_function=_multilingual_ef)
 
 
 async def require_auth(
@@ -74,6 +82,17 @@ class FactsRequest(BaseModel):
     session_ids: Optional[list[str]] = None
     is_habit: bool = False
     expires_at: Optional[str] = None  # ISO timestamp, for habits only
+
+
+class ToolRoutingExample(BaseModel):
+    user_phrase: str
+    tool_topic: str
+    tool_type: str
+
+
+class ToolRoutingRequest(BaseModel):
+    examples: list[ToolRoutingExample]
+    session_id: str
 
 
 @app.post("/users/{username}/sessions")
@@ -236,6 +255,89 @@ async def delete_all_facts(username: str, _: Auth):
     ids = results["ids"]
     if ids:
         user_facts.delete(ids=ids)
+    return {"deleted_count": len(ids)}
+
+
+@app.post("/users/{username}/tool_routing")
+async def store_tool_routing_examples(username: str, body: ToolRoutingRequest, _: Auth):
+    if not body.examples:
+        return {"stored": 0}
+    ids = [str(uuid.uuid4()) for _ in body.examples]
+    ts = datetime.now(timezone.utc).isoformat()
+    tool_routing_examples.add(
+        ids=ids,
+        documents=[e.user_phrase for e in body.examples],
+        metadatas=[{
+            "username": username,
+            "tool_topic": e.tool_topic,
+            "tool_type": e.tool_type,
+            "session_id": body.session_id,
+            "timestamp": ts,
+        } for e in body.examples],
+    )
+    logger.info(f"{len(body.examples)} exemple(s) de routage d'outil stocké(s) pour {username}")
+    return {"stored": len(body.examples)}
+
+
+@app.get("/users/{username}/tool_routing")
+async def list_tool_routing_examples(username: str, _: Auth):
+    results = tool_routing_examples.get(where={"username": username})
+    return [
+        {
+            "id": id_,
+            "user_phrase": doc,
+            "tool_topic": m["tool_topic"],
+            "tool_type": m["tool_type"],
+            "timestamp": m["timestamp"],
+        }
+        for id_, doc, m in zip(results["ids"], results["documents"], results["metadatas"])
+    ]
+
+
+@app.get("/users/{username}/tool_routing/search")
+async def search_tool_routing_examples(username: str, q: str, _: Auth, n: int = 2, threshold: float = 0.35):
+    count = tool_routing_examples.count()
+    if count == 0:
+        return []
+    results = tool_routing_examples.query(
+        query_texts=[q],
+        n_results=min(n, count),
+        where={"username": username},
+        include=["metadatas", "distances", "documents"],
+    )
+    matches = []
+    for id_, doc, m, dist in zip(
+        results["ids"][0], results["documents"][0], results["metadatas"][0], results["distances"][0]
+    ):
+        if dist > threshold:
+            continue
+        matches.append({
+            "id": id_,
+            "user_phrase": doc,
+            "tool_topic": m["tool_topic"],
+            "tool_type": m["tool_type"],
+            "distance": dist,
+        })
+    return matches
+
+
+@app.delete("/users/{username}/tool_routing/{example_id}")
+async def delete_tool_routing_example(username: str, example_id: str, _: Auth):
+    results = tool_routing_examples.get(ids=[example_id])
+    if not results["ids"]:
+        raise HTTPException(status_code=404, detail="Exemple introuvable")
+    if results["metadatas"][0]["username"] != username:
+        raise HTTPException(status_code=403, detail="Accès refusé")
+    tool_routing_examples.delete(ids=[example_id])
+    return {"deleted": example_id}
+
+
+@app.delete("/users/{username}/tool_routing")
+async def delete_all_tool_routing_examples(username: str, _: Auth):
+    results = tool_routing_examples.get(where={"username": username})
+    ids = results["ids"]
+    if ids:
+        tool_routing_examples.delete(ids=ids)
     return {"deleted_count": len(ids)}
 
 
