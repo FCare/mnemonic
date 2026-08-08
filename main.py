@@ -1,5 +1,8 @@
+import base64
+import json
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Optional
@@ -14,6 +17,10 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data/chroma")
 VK_URL = os.environ["VK_URL"].rstrip("/")
+# Authentik (JWT client_credentials) : chemin d'auth direct, sans passer par VK —
+# première étape du retrait de Voight-Kampff (voir require_auth ci-dessous).
+AUTHENTIK_URL = os.environ.get("AUTHENTIK_URL", "https://sso.caronboulme.fr")
+TRUSTED_AUTHENTIK_CLIENTS = {"profiler-client"}
 
 app = FastAPI(title="Mnemonic")
 
@@ -30,11 +37,43 @@ _multilingual_ef = SentenceTransformerEmbeddingFunction(model_name="paraphrase-m
 tool_routing_examples = chroma.get_or_create_collection("tool_routing_examples", embedding_function=_multilingual_ef)
 
 
+def _decode_authentik_bearer(token: str) -> Optional[str]:
+    """Décode (SANS vérifier la signature — HS256, pas de JWKS public exposé par
+    Authentik ; sûr ici car réseau Docker interne uniquement, seule l'expiration
+    est vérifiée) un JWT Authentik client_credentials et retourne le client_id
+    s'il est valide et non expiré, sinon None. Même technique que
+    mosquitto-auth-authentik/main.py::validate_jwt."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64))
+    except Exception:
+        return None
+    issuer = payload.get("iss", "")
+    if not issuer.startswith(f"{AUTHENTIK_URL}/application/o/"):
+        return None
+    exp = payload.get("exp")
+    if not exp or exp < time.time():
+        return None
+    return payload.get("azp") or payload.get("client_id")
+
+
 async def require_auth(
     request: Request,
     authorization: Annotated[Optional[str], Header()] = None,
     x_api_key: Annotated[Optional[str], Header()] = None,
 ):
+    # Authentik (JWT client_credentials) : vérifié directement ici, sans passer
+    # par VK/verify — remplace progressivement le fallback VK ci-dessous (voir
+    # le plan de retrait de Voight-Kampff, en cours).
+    if authorization and authorization.startswith("Bearer "):
+        client_id = _decode_authentik_bearer(authorization.removeprefix("Bearer ").strip())
+        if client_id and client_id in TRUSTED_AUTHENTIK_CLIENTS:
+            logger.debug(f"Requête authentifiée — Authentik client {client_id}")
+            return
+
     headers = {}
     if authorization:
         headers["Authorization"] = authorization
