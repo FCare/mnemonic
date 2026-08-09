@@ -21,10 +21,9 @@ TRUSTED_AUTHENTIK_CLIENTS = {"profiler-client"}
 app = FastAPI(title="Mnemonic")
 
 chroma = chromadb.PersistentClient(path=DATA_DIR)
-conversations = chroma.get_or_create_collection("conversations")
 user_facts = chroma.get_or_create_collection("user_facts")
-# user_facts/conversations n'ont pas de embedding_function explicite : elles héritent du
-# modèle par défaut de chromadb (all-MiniLM-L6-v2, anglais). Non touché ici — changer
+# user_facts n'a pas de embedding_function explicite : elle hérite du modèle par
+# défaut de chromadb (all-MiniLM-L6-v2, anglais). Non touché ici — changer
 # l'embedding d'une collection existante nécessiterait de tout ré-embedder. tool_routing_examples
 # est neuve : on la crée directement avec le modèle multilingue déjà utilisé ailleurs dans
 # l'infra (contes-agent, agent-news) pour un matching correct sur du texte français.
@@ -75,16 +74,6 @@ async def require_auth(
 Auth = Annotated[None, Depends(require_auth)]
 
 
-class Message(BaseModel):
-    role: str
-    content: str
-
-
-class SessionRequest(BaseModel):
-    messages: list[Message]
-    timestamp: Optional[str] = None
-
-
 class Fact(BaseModel):
     type: str
     value: str
@@ -107,20 +96,6 @@ class ToolRoutingExample(BaseModel):
 class ToolRoutingRequest(BaseModel):
     examples: list[ToolRoutingExample]
     session_id: str
-
-
-@app.post("/users/{username}/sessions")
-async def store_session(username: str, body: SessionRequest, _: Auth):
-    session_id = str(uuid.uuid4())
-    ts = body.timestamp or datetime.now(timezone.utc).isoformat()
-    content = "\n".join(f"{m.role}: {m.content}" for m in body.messages)
-    conversations.add(
-        ids=[session_id],
-        documents=[content],
-        metadatas=[{"username": username, "timestamp": ts, "message_count": len(body.messages)}],
-    )
-    logger.info(f"Session {session_id} stockée pour {username} ({len(body.messages)} messages)")
-    return {"session_id": session_id}
 
 
 @app.post("/users/{username}/facts")
@@ -353,14 +328,3 @@ async def delete_all_tool_routing_examples(username: str, _: Auth):
     if ids:
         tool_routing_examples.delete(ids=ids)
     return {"deleted_count": len(ids)}
-
-
-@app.get("/users/{username}/sessions/{session_id}")
-async def get_session(username: str, session_id: str, _: Auth):
-    results = conversations.get(ids=[session_id])
-    if not results["ids"]:
-        raise HTTPException(status_code=404, detail="Session introuvable")
-    meta = results["metadatas"][0]
-    if meta["username"] != username:
-        raise HTTPException(status_code=403, detail="Accès refusé")
-    return {"session_id": session_id, "content": results["documents"][0], **meta}
