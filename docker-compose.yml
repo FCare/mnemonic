@@ -5,7 +5,6 @@ services:
     container_name: mnemonic
     environment:
       DATA_DIR: /data/chroma
-      VK_URL: ${VK_URL:-http://voight-kampff:8080}
       AUTHENTIK_URL: ${AUTHENTIK_URL:-https://sso.caronboulme.fr}
     volumes:
       - mnemonic_data:/data

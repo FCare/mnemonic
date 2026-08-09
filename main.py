@@ -7,7 +7,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Optional
 
-import aiohttp
 import chromadb
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
@@ -16,9 +15,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data/chroma")
-VK_URL = os.environ["VK_URL"].rstrip("/")
-# Authentik (JWT client_credentials) : chemin d'auth direct, sans passer par VK —
-# première étape du retrait de Voight-Kampff (voir require_auth ci-dessous).
 AUTHENTIK_URL = os.environ.get("AUTHENTIK_URL", "https://sso.caronboulme.fr")
 TRUSTED_AUTHENTIK_CLIENTS = {"profiler-client"}
 
@@ -63,38 +59,17 @@ def _decode_authentik_bearer(token: str) -> Optional[str]:
 async def require_auth(
     request: Request,
     authorization: Annotated[Optional[str], Header()] = None,
-    x_api_key: Annotated[Optional[str], Header()] = None,
 ):
-    # Authentik (JWT client_credentials) : vérifié directement ici, sans passer
-    # par VK/verify — remplace progressivement le fallback VK ci-dessous (voir
-    # le plan de retrait de Voight-Kampff, en cours).
+    # Authentik (JWT client_credentials) uniquement — plus de fallback VK,
+    # aucun appelant ne l'utilisait (seul agent-profiler appelle mnemonic,
+    # toujours avec un Bearer Authentik valide).
     if authorization and authorization.startswith("Bearer "):
         client_id = _decode_authentik_bearer(authorization.removeprefix("Bearer ").strip())
         if client_id and client_id in TRUSTED_AUTHENTIK_CLIENTS:
             logger.debug(f"Requête authentifiée — Authentik client {client_id}")
             return
 
-    headers = {}
-    if authorization:
-        headers["Authorization"] = authorization
-    if x_api_key:
-        headers["X-API-Key"] = x_api_key
-    cookie = request.headers.get("cookie")
-    if cookie:
-        headers["Cookie"] = cookie
-
-    if not headers:
-        raise HTTPException(status_code=401, detail="Non authentifié")
-
-    async with aiohttp.ClientSession() as http:
-        resp = await http.get(
-            f"{VK_URL}/verify",
-            headers={**headers, "X-Forwarded-Host": "mnemonic"},
-        )
-        if resp.status != 200:
-            raise HTTPException(status_code=401, detail="Non authentifié")
-
-    logger.debug(f"Requête authentifiée — {authorization or x_api_key or 'cookie'}")
+    raise HTTPException(status_code=401, detail="Non authentifié")
 
 
 Auth = Annotated[None, Depends(require_auth)]
