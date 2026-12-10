@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data/chroma")
 AUTHENTIK_URL = os.environ.get("AUTHENTIK_URL", "https://sso.caronboulme.fr")
-TRUSTED_AUTHENTIK_CLIENTS = {"profiler-client"}
+TRUSTED_AUTHENTIK_CLIENTS = {"profiler-client"} | {c.strip() for c in os.environ.get("EXTRA_TRUSTED_CLIENTS", "").split(",") if c.strip()}
 
 app = FastAPI(title="Mnemonic")
 

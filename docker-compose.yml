@@ -6,6 +6,8 @@ services:
     environment:
       DATA_DIR: /data/chroma
       AUTHENTIK_URL: ${AUTHENTIK_URL:-https://sso.caronboulme.fr}
+      # Clients Authentik autorisés en plus de profiler-client (le backend full duplex lit la mémoire)
+      EXTRA_TRUSTED_CLIENTS: ${PANORAMIX_CLIENT_ID:-}
     volumes:
       - mnemonic_data:/data
     networks:
