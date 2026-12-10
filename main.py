@@ -215,15 +215,18 @@ async def search_facts(username: str, q: str, _: Auth, n: int = 5):
         query_texts=[q],
         n_results=min(n, count),
         where={"username": username},
+        include=["metadatas", "distances"],
     )
+    # distance : plus petite = plus proche de la requête (le backend full duplex écarte les faits trop lointains)
     return [
         {
             "id": id_,
             "type": m["type"],
             "value": m["value"],
             "session_id": m["session_id"],
+            "distance": round(float(d), 4),
         }
-        for id_, m in zip(results["ids"][0], results["metadatas"][0])
+        for id_, m, d in zip(results["ids"][0], results["metadatas"][0], results["distances"][0])
     ]
 
 
